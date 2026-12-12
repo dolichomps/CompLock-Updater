@@ -218,7 +218,7 @@ namespace CompLock
                     }
                     else Th.Text(g, paint, tag, Th.Caps, Th.Muted, tr.X, tr.Y + Th.Px(3));
                     string href = upd.Str("href");
-                    if (href != null) Hot(tr, paint, delegate { MainForm.Open(Web.Base + href); });
+                    if (Pack.IsSafeRelUrl(href)) Hot(tr, paint, delegate { MainForm.OpenSitePath(href); });
                     ax += tagW + Th.Px(10);
                 }
             }
@@ -345,7 +345,7 @@ namespace CompLock
             string site = Web.Base.Replace("https://", "");
             Size ss = Th.Measure(g, site, Th.Body);
             Th.Text(g, paint, site, Th.Body, Th.Accent, w - P - ss.Width, y + Th.Px(11));
-            Hot(new Rectangle(w - P - ss.Width, y + Th.Px(6), ss.Width, ss.Height + Th.Px(8)), paint, delegate { MainForm.Open(Web.Base + "/"); });
+            Hot(new Rectangle(w - P - ss.Width, y + Th.Px(6), ss.Width, ss.Height + Th.Px(8)), paint, delegate { MainForm.OpenUrl(Web.Base + "/"); });
             y += Th.Px(44);
             Th.Text(g, paint, "GAME FOLDER", Th.Caps, Th.Muted, P, y + Th.Px(3));
             int lx = P + Th.Measure(g, "GAME FOLDER", Th.Caps).Width + Th.Px(12);
@@ -533,7 +533,45 @@ namespace CompLock
         }
         void Post(Action a) { try { if (!IsDisposed && IsHandleCreated) BeginInvoke(a); } catch { } }
 
-        public static void Open(string what) { try { Process.Start(what); } catch { } }
+        public static void OpenUrl(string url)
+        {
+            try
+            {
+                Uri uri;
+                if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return;
+                if (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) return;
+                ProcessStartInfo psi = new ProcessStartInfo(uri.AbsoluteUri);
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch { }
+        }
+        public static void OpenSitePath(string href)
+        {
+            try { OpenUrl(Web.ResolveSiteUrl(href)); } catch { }
+        }
+        static void OpenFolder(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return;
+                ProcessStartInfo psi = new ProcessStartInfo(Path.GetFullPath(path));
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch { }
+        }
+        static void OpenLog(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+                ProcessStartInfo psi = new ProcessStartInfo(Path.GetFullPath(path));
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch { }
+        }
 
         void LoadNow(string folder, string code)
         {
@@ -872,7 +910,7 @@ namespace CompLock
         {
             ContextMenuStrip m = new ContextMenuStrip();
             m.Items.Add("Check for updates now", null, delegate { if (!Busy) Reload(); });
-            m.Items.Add("Open the addons folder", null, delegate { if (Citadel != null) Open(Path.Combine(Citadel, "addons")); }).Enabled = Citadel != null;
+            m.Items.Add("Open the addons folder", null, delegate { if (Citadel != null) OpenFolder(Path.Combine(Citadel, "addons")); }).Enabled = Citadel != null;
             if (Citadel != null && AnyKept())
                 m.Items.Add("Stop keeping my own files", null, delegate
                 {
@@ -901,7 +939,7 @@ namespace CompLock
                 });
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("Remove CompLock from the game…", null, delegate { RemoveClicked(); }).Enabled = Citadel != null && Pack != null && !Busy;
-            m.Items.Add("Open the log", null, delegate { Open(Path.Combine(Web.DataDir, "log.txt")); });
+            m.Items.Add("Open the log", null, delegate { OpenLog(Path.Combine(Web.DataDir, "log.txt")); });
             m.Show(at, where);
         }
 

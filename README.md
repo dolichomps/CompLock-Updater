@@ -20,7 +20,19 @@ Every download is checked before anything in the game folder changes.
 
 ## Windows warning
 
-The exe is not signed, so Windows SmartScreen warns the first time it runs: More info, then Run anyway.
+The exe is not signed, so Windows SmartScreen warns the first time it runs (More info, then Run anyway), and Windows Defender or other antivirus scanners may occasionally flag or quarantine it as a false positive.
+
+You can verify a release binary's GitHub Actions build provenance:
+
+```powershell
+gh attestation verify CompLock.exe -R jcStani/CompLock-Updater
+```
+
+Or build `CompLock.exe` locally from source using the C# compiler built into Windows (.NET Framework 4.x, nothing to install):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
 
 ## Privacy
 

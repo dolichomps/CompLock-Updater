@@ -10,7 +10,10 @@ $date = [DateTime]::Now.ToString("d MMM yyyy", [Globalization.CultureInfo]::Inva
 $stamp = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($out))) "CompLock.build.cs"
 $version = [regex]::Match([IO.File]::ReadAllText("$here\src\Core.cs"), 'AppVersion\s*=\s*(\d+)')
 if (-not $version.Success) { throw "AppVersion not found in src\Core.cs" }
-[IO.File]::WriteAllText($stamp, "[assembly: System.Reflection.AssemblyVersion(`"$($version.Groups[1].Value).0.0.0`")]`n" +
+$ver = $version.Groups[1].Value
+[IO.File]::WriteAllText($stamp, "[assembly: System.Reflection.AssemblyVersion(`"$ver.0.0.0`")]`n" +
+    "[assembly: System.Reflection.AssemblyFileVersion(`"$ver.0.0.0`")]`n" +
+    "[assembly: System.Reflection.AssemblyInformationalVersion(`"$ver`")]`n" +
     "namespace CompLock { static class Build { public const string Date = `"$date`"; } }")
 try {
     & $csc /nologo /target:winexe /optimize+ /platform:anycpu /warn:4 "/out:$out" "/win32icon:$here\icon.ico" "/resource:$here\icon.ico,CompLock.icon.ico" "/win32manifest:$here\app.manifest" `

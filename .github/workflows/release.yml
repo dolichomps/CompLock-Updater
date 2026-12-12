@@ -7,6 +7,8 @@ on:
     tags: ["v*"]
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 jobs:
   build:
     runs-on: windows-latest
@@ -25,6 +27,10 @@ jobs:
       - name: Build
         shell: powershell
         run: ./build.ps1
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: CompLock.exe
       - name: Publish the release
         shell: powershell
         env:
@@ -35,11 +41,12 @@ jobs:
           $notes = @(
             "Download CompLock.exe below and run it. There is nothing to install."
             ""
-            "The exe is not signed, so Windows SmartScreen warns the first time it runs: More info, then Run anyway."
+            "The exe is not signed, so Windows SmartScreen or Defender may warn or block it. You can verify this build with GitHub Attestations or compile it locally from source with ``./build.ps1``."
             ""
             "![The CompLock Updater window](https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:TAG/screenshot.png)"
             ""
             "SHA-256 of CompLock.exe: ``$exe``"
+            "Verify build provenance: ``gh attestation verify CompLock.exe -R $env:GITHUB_REPOSITORY``"
           ) -join "`n"
           gh release create $env:TAG CompLock.exe --repo $env:GITHUB_REPOSITORY --title "CompLock Updater $env:TAG" --notes $notes
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -298,5 +298,41 @@ foreach ($pick in @($fg, "$fg\game", $fc, "$fg\game\bin\win64", "$fl\steamapps\c
 $o = Run-App @("--find", "$fl\steamapps\common\Other"); Check-That "another game's folder is not taken, and the app says what is missing" ($o -match 'found: nothing \(there is no game\\citadel\\gameinfo\.gi')
 $env:COMPLOCK_STEAM = $keep
 
+# ---------- security validation on remote pack data
+"security"
+function Write-BadPack([string]$file, [string]$partName, [string]$partUrl, [string]$partSha = "") {
+    $part = [ordered]@{ name = $partName; size = 10; csize = 10; crc = 1; url = $partUrl }
+    if ($partSha) { $part.sha256 = $partSha }
+    $obj = [ordered]@{
+        game = "1"
+        gameinfo = "`"GameInfo`"`n{`n`tConVars`n`t{`n`t}`n}`n"
+        base = @([ordered]@{ id = "b"; pak = "a.vpk" })
+        option = @()
+        group = @()
+        files = [ordered]@{ "a.vpk" = [ordered]@{ title = "Test"; num = 1; parts = @($part) } }
+    }
+    [IO.File]::WriteAllText($file, ($obj | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+}
+$secOut = Join-Path $Work "sec-out.json"
+$badName = Join-Path $Work "bad-name.json"
+Write-BadPack $badName "..\..\evil.exe" "/dl/pack/a.0123456789.z"
+$o = Run-App @("--gameinfo", "`"$badName`"", "@default", "`"$secOut`"")
+Check-That "path traversal part name is rejected" ($code -ne 0 -and $o -match 'unsafe file name')
+
+$badUrl = Join-Path $Work "bad-url.json"
+Write-BadPack $badUrl "pak01_dir.vpk" "https://evil.example/a.z"
+$o = Run-App @("--gameinfo", "`"$badUrl`"", "@default", "`"$secOut`"")
+Check-That "absolute external download url is rejected" ($code -ne 0 -and $o -match 'unsafe download url')
+
+$badProtoRel = Join-Path $Work "bad-protorel.json"
+Write-BadPack $badProtoRel "pak01_dir.vpk" "//evil.example/a.z"
+$o = Run-App @("--gameinfo", "`"$badProtoRel`"", "@default", "`"$secOut`"")
+Check-That "protocol-relative download url is rejected" ($code -ne 0 -and $o -match 'unsafe download url')
+
+$badSha = Join-Path $Work "bad-sha.json"
+Write-BadPack $badSha "pak01_dir.vpk" "/dl/pack/a.0123456789.z" "not-a-sha256"
+$o = Run-App @("--gameinfo", "`"$badSha`"", "@default", "`"$secOut`"")
+Check-That "invalid sha256 metadata is rejected" ($code -ne 0 -and $o -match 'invalid sha256')
+
 if ($fails) { "$fails failed"; exit 1 }
 "all passed"

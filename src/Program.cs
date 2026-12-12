@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Resources;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Windows.Forms;
@@ -11,6 +12,7 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Installs the CompLock pack for Deadlock and shows when a mod has an update")]
 [assembly: AssemblyCompany("jcStani")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 jcStani")]
+[assembly: NeutralResourcesLanguage("en")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace CompLock

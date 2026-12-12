@@ -8,7 +8,7 @@ namespace CompLock
 {
     sealed class PakPart
     {
-        public string Name;
+        public string Name, Sha256;
         public long Size, CSize;
         public uint Crc;
         public List<string> Urls = new List<string>();
@@ -179,6 +179,21 @@ namespace CompLock
             if (more != null) foreach (object m in more) if (m is string && !files.Contains((string)m)) files.Add((string)m);
         }
 
+        public static readonly Regex PakPartName = new Regex("^pak[0-9]{2}_(dir|[0-9]{3})\\.vpk\\z", RegexOptions.IgnoreCase);
+        static readonly Regex Sha256Hex = new Regex("^[0-9a-f]{64}\\z", RegexOptions.IgnoreCase);
+
+        public static bool IsSafePartName(string name)
+        {
+            return !string.IsNullOrEmpty(name) && PakPartName.IsMatch(name);
+        }
+
+        public static bool IsSafeRelUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return false;
+            if (!url.StartsWith("/", StringComparison.Ordinal) || url.StartsWith("//", StringComparison.Ordinal)) return false;
+            return url.IndexOf('\\') < 0 && url.IndexOf('\r') < 0 && url.IndexOf('\n') < 0;
+        }
+
         public PakFile FileOf(string name)
         {
             JObj f = Files.Obj(name);
@@ -189,8 +204,18 @@ namespace CompLock
             {
                 PakPart part = new PakPart();
                 part.Name = q.Str("name"); part.Size = q.Long("size"); part.CSize = q.Long("csize"); part.Crc = (uint)q.Long("crc");
+                if (!IsSafePartName(part.Name)) throw new Exception("pack part has an unsafe file name: " + (part.Name ?? "(empty)"));
+                if (q.Has("sha256") && q["sha256"] != null)
+                {
+                    string sha = q.Str("sha256");
+                    if (string.IsNullOrEmpty(sha) || !Sha256Hex.IsMatch(sha)) throw new Exception("pack part has an invalid sha256: " + part.Name);
+                    part.Sha256 = sha.ToLowerInvariant();
+                }
                 if (q["url"] is string) part.Urls.Add((string)q["url"]);
-                else foreach (object u in q.Arr("url")) part.Urls.Add((string)u);
+                else if (q.Arr("url") != null) foreach (object u in q.Arr("url")) part.Urls.Add(u as string);
+                if (part.Urls.Count == 0) throw new Exception("pack part has no download url: " + part.Name);
+                foreach (string u in part.Urls)
+                    if (!IsSafeRelUrl(u)) throw new Exception("pack part has an unsafe download url: " + (u ?? "(empty)"));
                 p.Parts.Add(part);
             }
             return p;

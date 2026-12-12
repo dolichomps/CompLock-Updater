@@ -49,6 +49,18 @@ namespace CompLock
             ServicePointManager.DefaultConnectionLimit = 4;
         }
 
+        public static string ResolveSiteUrl(string relPath)
+        {
+            if (!Pack.IsSafeRelUrl(relPath)) throw new Exception("refused unsafe site path: " + (relPath ?? "(empty)"));
+            Uri baseUri = new Uri(Base + "/");
+            Uri target = new Uri(baseUri, relPath);
+            if (!string.Equals(target.Scheme, baseUri.Scheme, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(target.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase)
+                || target.Port != baseUri.Port)
+                throw new Exception("refused URL outside " + Base + ": " + relPath);
+            return target.AbsoluteUri;
+        }
+
         public static HttpWebResponse Get(string url, int timeoutMs) { return (HttpWebResponse)Request(url, timeoutMs).GetResponse(); }
         public static HttpWebRequest Request(string url, int timeoutMs)
         {
@@ -761,17 +773,26 @@ namespace CompLock
 
         static void Fetch(PakPart p, string dest, Action<int> tick)
         {
+            if (!Pack.IsSafePartName(p.Name)) throw new Exception("refused unsafe pack part name: " + (p.Name ?? "(empty)"));
             using (PartStream src = new PartStream(p.Urls, tick))
             using (DeflateStream z = new DeflateStream(src, CompressionMode.Decompress))
             using (FileStream f = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] buf = new byte[1 << 16];
+                byte[] magic = new byte[4];
+                int magicGot = 0;
                 uint crc = 0xFFFFFFFFu;
                 long n = 0;
                 int r;
                 while ((r = z.Read(buf, 0, buf.Length)) > 0)
                 {
+                    if (magicGot < 4)
+                    {
+                        int take = Math.Min(4 - magicGot, r);
+                        Array.Copy(buf, 0, magic, magicGot, take);
+                        magicGot += take;
+                    }
                     n += r;
                     if (n > p.Size) throw new Exception(p.Name + " is larger than the site says; nothing replaced");
                     f.Write(buf, 0, r);
@@ -782,7 +803,10 @@ namespace CompLock
                 sha.TransformFinalBlock(buf, 0, 0);
                 string hex = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
                 Match m = Regex.Match(p.Urls[0], "\\.([0-9a-f]{10})(\\.\\d+)?\\.z$");
-                if (n != p.Size || (crc ^ 0xFFFFFFFFu) != p.Crc || src.Total != p.CSize || (m.Success && !hex.StartsWith(m.Groups[1].Value)))
+                bool isDirVpk = p.Name.EndsWith("_dir.vpk", StringComparison.OrdinalIgnoreCase);
+                bool badMagic = isDirVpk && (magicGot < 4 || BitConverter.ToUInt32(magic, 0) != 0x55aa1234u);
+                bool badFullSha = !string.IsNullOrEmpty(p.Sha256) && !string.Equals(hex, p.Sha256, StringComparison.OrdinalIgnoreCase);
+                if (n != p.Size || (crc ^ 0xFFFFFFFFu) != p.Crc || src.Total != p.CSize || badMagic || badFullSha || (m.Success && !hex.StartsWith(m.Groups[1].Value)))
                     throw new Exception(p.Name + " didn't check out; nothing replaced");
             }
         }
@@ -1011,7 +1035,7 @@ namespace CompLock
                 if (cur == null)
                 {
                     if (next >= urls.Count) return 0;
-                    req = Web.Request(Web.Base + urls[next++], 30000);
+                    req = Web.Request(Web.ResolveSiteUrl(urls[next++]), 30000);
                     resp = (HttpWebResponse)req.GetResponse();
                     cur = resp.GetResponseStream();
                 }
