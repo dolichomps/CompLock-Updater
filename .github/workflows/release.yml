@@ -1,6 +1,3 @@
-# Builds CompLock.exe on Windows and publishes it as a release when a version tag is pushed (v1, v2, ...).
-# The release holds the exe itself. deadlockconfig.com links to releases/latest, so the newest release is what people get.
-# The tag has to match AppVersion in src/Core.cs.
 name: release
 on:
   push:

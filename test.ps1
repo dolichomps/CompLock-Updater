@@ -1,12 +1,3 @@
-# Builds the app and checks it:
-#  1. the same selections through the site's Pack Builder script, pack.js (in headless Edge or Chrome), and through the app give the same
-#     gameinfo.gi, mods.txt, paks, download size and estimate;
-#  2. installs from the live site into a made-up game folder: first install, a game update that replaces gameinfo.gi,
-#     a mod that is out of date (one row's update, and Apply leaving it alone), a file changed by hand, another mod
-#     under a name the pack needs, a pak that is there under another number, an option turned off, and removal;
-#     and next to mod managers: their search paths in gameinfo.gi, their records of a file that has to move, a folder
-#     they renumbered, another copy of one of the pack's mods.
-#   powershell -ExecutionPolicy Bypass -File test.ps1 [-Work <folder>] [-Browser <chrome or edge exe>] [-PackJs <file>]
 param([string]$Work = (Join-Path $env:TEMP "complock-test"), [string]$Browser = "", [string]$PackJs = "")
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -26,7 +17,12 @@ New-Item -ItemType Directory -Force $Work | Out-Null
 if ($LASTEXITCODE) { exit 1 }
 $env:COMPLOCK_HOME = Join-Path $Work "home"
 
-# ---------- the live site's pack data
+$downloadTest = Join-Path $Work "DownloadTest.exe"
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /main:CompLock.DownloadTest "/out:$downloadTest" /r:System.Drawing.dll /r:System.Windows.Forms.dll "$here\src\*.cs" "$here\tests\Download.cs"
+if ($LASTEXITCODE) { exit 1 }
+& $downloadTest
+if ($LASTEXITCODE) { exit 1 }
+
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $html = (Invoke-WebRequest -Uri "https://deadlockconfig.com/" -UseBasicParsing).Content
 $m = [regex]::Match($html, '<script id="pack-data" type="application/json">(.*?)</script>', 'Singleline')
@@ -34,12 +30,10 @@ if (-not $m.Success) { throw "the site's main page has no pack data" }
 $data = Join-Path $Work "pack-data.json"
 [IO.File]::WriteAllText($data, $m.Groups[1].Value, (New-Object Text.UTF8Encoding $false))
 
-# ---------- 1: pack.js against the app
 "pack.js against the app"
 $codes = @("@default", "none", "soundcap,particles:stock", "hud:vanilla", "hud:hidden,cloth,fov:0", "ragdolls", "ticklines,fov:1.85",
     "hud:vanilla,soundcap,particles:reduced,lowdetailmap,brighterlighting,cloth,ragdolls,hpbars,ticklines,fov:2.60",
     "particles:nosuch,unknown,ragdolls:off,fov:9", "hpbars,ticklines,cloth,particles:reduced")
-# the Pack Builder's script: the site's own copy, or a local one given with -PackJs
 if (-not $PackJs) { $PackJs = Join-Path $Work "pack.js"; Invoke-WebRequest -Uri "https://deadlockconfig.com/docs/pack/pack.js" -UseBasicParsing -OutFile $PackJs }
 $js = [IO.File]::ReadAllText($PackJs, [Text.Encoding]::UTF8)
 $from = $js.IndexOf('const D = JSON.parse'); $to = $js.IndexOf('// ---------- the zip')
@@ -82,7 +76,6 @@ else {
     }
 }
 
-# ---------- 2: installs into a made-up game folder
 "installs"
 $game = Join-Path $Work "Deadlock"; $cit = Join-Path $game "game\citadel"; $addons = Join-Path $cit "addons"; $g = "`"$game`""
 New-Item -ItemType Directory -Force $addons | Out-Null
@@ -94,7 +87,6 @@ function Size-Of([string]$pak) { (Get-Item "$addons\$pak").Length }
 $hud = $want.files.'hud.vpk'.parts[0].size; $cap = $want.files.'soundcap.vpk'.parts[0].size
 $bars = $want.files.'hpbars.vpk'.parts[0].size; $light = $want.files.'brighterlighting.vpk'.parts[0].size
 
-# the player's video settings, where the game keeps them: Steam's userdata (the pack's gameinfo.gi leaves them there)
 $env:COMPLOCK_STEAM = Join-Path $Work "steam"; $ud = "$env:COMPLOCK_STEAM\userdata\111\1422450\local\cfg"; New-Item -ItemType Directory -Force $ud | Out-Null
 $video = "`"video.cfg`"`r`n{`r`n`t`"Version`"`t`t`"20`"`r`n`t`"setting.defaultres`"`t`t`"1920`"`r`n`t`"setting.defaultresheight`"`t`t`"1080`"`r`n`t`"setting.fullscreen`"`t`t`"1`"`r`n`t`"setting.r_citadel_ssao_quality`"`t`t`"3`"`r`n`t`"setting.r_effects_bloom`"`t`t`"true`"`r`n`t`"setting.r_citadel_antialiasing`"`t`t`"1`"`r`n`t`"setting.r_citadel_upscaling`"`t`t`"4`"`r`n`t`"setting.r_citadel_shadow_quality`"`t`t`"2`"`r`n`t`"setting.r_texture_stream_mip_bias`"`t`t`"0`"`r`n`t`"setting.shaderquality`"`t`t`"1`"`r`n`t`"setting.mat_viewportscale`"`t`t`"0.8`"`r`n}`r`n"
 [IO.File]::WriteAllText("$ud\video.txt", $video)
@@ -108,7 +100,6 @@ Check-That "video.txt: the player's file in Steam's userdata is set to the lowes
 Check-That "resolution and window mode stay, render scale is 100%; the file from before is kept; none appears in the game's cfg folder" ($v -match '"setting.defaultres"\s+"1920"' -and $v -match '"setting.fullscreen"\s+"1"' -and $v -match '"setting.mat_viewportscale"\s+"1(\.0+)?"' -and [IO.File]::ReadAllText("$ud\video.txt.complock-bak") -ceq $video -and -not (Test-Path "$cit\cfg\video.txt"))
 $o = Run-App @("--look", $g)
 Check-That "then up to date, with the selection read back" ($o -match 'up to date: True' -and $o -match 'pack: soundcap,hpbars')
-# another copy of one of the pack's mods under a number the pack doesn't use (an older build put there by hand)
 function Flip-LastByte([string]$file) { $b = [IO.File]::ReadAllBytes($file); $b[$b.Length - 1] = $b[$b.Length - 1] -bxor 0xFF; [IO.File]::WriteAllBytes($file, $b) }
 Copy-Item "$addons\pak03_dir.vpk" "$addons\pak12_dir.vpk"; Flip-LastByte "$addons\pak12_dir.vpk"
 $o = Run-App @("--look", $g)
@@ -121,9 +112,6 @@ $site = ([IO.File]::ReadAllText("$Work\sel.json", [Text.Encoding]::UTF8) | Conve
 Check-That "gameinfo.gi is the site's file, whole" ([IO.File]::ReadAllText("$cit\gameinfo.gi") -ceq $site)
 $good = Hash-Of "$cit\gameinfo.gi"
 
-# Mod managers put search paths of their own into gameinfo.gi: Grimoire its folder, Deadlock Mod Manager a marked
-# block for a profile. Those are not an update, and the app keeps them when it writes the file again. A file that no
-# longer mounts addons is an update, and the app's own line then goes in between two comments.
 function Add-Theirs([switch]$Grimoire) {
     $gi = [IO.File]::ReadAllText("$cit\gameinfo.gi")
     $theirs = "`t`t`t// Deadlock Mod Manager - Start (SearchPaths v2)`n`t`t`tGame citadel/addons/profile_1_x // dmm-search-path`n`t`t`t// Deadlock Mod Manager (SearchPaths v2) - End`n"
@@ -148,7 +136,6 @@ $o = Run-App @("--update", $g, "gameinfo")
 $gi = [IO.File]::ReadAllText("$cit\gameinfo.gi")
 $o = Run-App @("--look", $g)
 Check-That "the update puts the pack's line back between its own comments and keeps theirs" ($gi -match '// CompLock BEGIN\r?\n\s*Game\s+citadel/addons\r?\n\s*// CompLock END' -and $gi -match 'citadel/grimoire' -and $gi -match 'profile_1_x' -and $o -match 'up to date: True')
-# a game update puts its own gameinfo.gi back: an update on gameinfo.gi's row, nothing to apply
 [IO.File]::WriteAllText((Join-Path $cit "gameinfo.gi"), $stock)
 $o = Run-App @("--look", $g)
 Check-That "a game update's gameinfo.gi shows as an update, not as a change of selection" ($o -match 'gameinfo: Reset' -and $o -match 'gameinfo update: True' -and $o -match 'pending: False' -and $o -match 'download: 0')
@@ -157,7 +144,6 @@ Check-That "another row's update leaves gameinfo.gi alone" ((Get-Content "$cit\g
 $o = Run-App @("--update", $g, "gameinfo")
 Check-That "its own row's update puts it back" ((Hash-Of "$cit\gameinfo.gi") -eq $good)
 
-# a video setting raised in the game afterwards: an update on the video row, and only there
 function Set-Shadows([string]$to) { [IO.File]::WriteAllText("$ud\video.txt", ([IO.File]::ReadAllText("$ud\video.txt") -replace '("setting.r_citadel_shadow_quality"\s+)"\d"', ('$1"' + $to + '"'))) }
 Set-Shadows "2"
 $o = Run-App @("--look", $g)
@@ -166,8 +152,6 @@ $o = Run-App @("--update", $g, "soundcap")
 Check-That "another row's update leaves video.txt alone" ([IO.File]::ReadAllText("$ud\video.txt") -match '"setting.r_citadel_shadow_quality"\s+"2"')
 $o = Run-App @("--update", $g, "video")
 Check-That "its own row's update sets it back; the file kept from before is still the first one" ([IO.File]::ReadAllText("$ud\video.txt") -match '"setting.r_citadel_shadow_quality"\s+"0"' -and [IO.File]::ReadAllText("$ud\video.txt.complock-bak") -ceq $video)
-# the render scale is always 100% now. An earlier version of the app set 75% (or one picked on the row) and recorded
-# it: COMPLOCK_SCALE stands in for that version here
 $env:COMPLOCK_SCALE = "75"; $o = Run-App @("--apply", $g, "soundcap,hpbars"); $env:COMPLOCK_SCALE = ""
 $o = Run-App @("--look", $g)
 Check-That "a render scale of 75% left by an earlier version is a change to apply, not an update" ([IO.File]::ReadAllText("$ud\video.txt") -match '"setting.mat_viewportscale"\s+"0.75"' -and $o -match 'video pending: True' -and $o -match 'video update: False')
@@ -180,7 +164,6 @@ $env:COMPLOCK_VIDEO = "0"; $o = Run-App @("--apply", $g, "soundcap,hpbars"); $en
 Set-Shadows "3"
 $o = Run-App @("--look", $g)
 Check-That "with the option switched off, video.txt is nothing to the app" ($o -match 'up to date: True' -and $o -match 'video: scale \d+  on False')
-# a mod the app installed earlier, since updated on the site: the record says the app wrote this file as it is
 [IO.File]::WriteAllText("$addons\pak03_dir.vpk", "old build")
 $st = Get-Content "$addons\complock.json" -Raw | ConvertFrom-Json
 $st.files.'pak03_dir.vpk'.size = 9; $st.files.'pak03_dir.vpk'.crc = 1; $st.files.'pak03_dir.vpk'.mtime = (Get-Item "$addons\pak03_dir.vpk").LastWriteTimeUtc.Ticks
@@ -188,7 +171,6 @@ $st.files.'pak03_dir.vpk'.size = 9; $st.files.'pak03_dir.vpk'.crc = 1; $st.files
 $o = Run-App @("--look", $g)
 Check-That "an older build shows as an update, not as changed by hand" ($o -match 'update pak03_dir.vpk' -and $o -notmatch 'changed pak03' -and $o -match 'pending: False' -and $o -match 'up to date: False')
 
-# Apply with one more option, and another mod sitting on the name it needs; mod managers have that file on record
 [IO.File]::WriteAllText("$addons\pak04_dir.vpk", "someone else's mod"); [IO.File]::WriteAllText("$addons\pak04_000.vpk", "its chunk")
 New-Item -ItemType Directory -Force "$addons\.disabled" | Out-Null; [IO.File]::WriteAllText("$addons\.disabled\pak08_dir.vpk", "a mod Grimoire has disabled")
 $env:COMPLOCK_GRIMOIRE = Join-Path $Work "grimoire"; New-Item -ItemType Directory -Force $env:COMPLOCK_GRIMOIRE | Out-Null
@@ -218,14 +200,12 @@ Check-That "Grimoire's records: an updated pak gets its name, and the other mod'
 $o = Run-App @("--look", $g)
 Check-That "then up to date" ($o -match 'up to date: True')
 
-# a mod manager renumbered the folder: another mod now sits under one of the pack's names
 [IO.File]::WriteAllText("$addons\pak05_dir.vpk", "another mod, put here by a reorder")
 $o = Run-App @("--look", $g)
 Check-That "another mod under the pack's name is not taken for the pack's file" ($o -match 'foreign pak05_dir.vpk' -and $o -notmatch 'changed pak05' -and $o -notmatch 'looks like')
 $o = Run-App @("--apply", $g, "soundcap,hpbars,brighterlighting")
 Check-That "it is moved, not overwritten, and the pack's file is back" ((Size-Of "pak05_dir.vpk") -eq $bars -and ((Get-Content "$addons\pak10_dir.vpk" -Raw) -eq "another mod, put here by a reorder"))
 
-# a file changed by hand
 Add-Content "$addons\pak05_dir.vpk" "x"
 $mine = Hash-Of "$addons\pak05_dir.vpk"
 $o = Run-App @("--look", $g)
@@ -235,8 +215,23 @@ Check-That "another row's update leaves it alone" ((Hash-Of "$addons\pak05_dir.v
 $o = Run-App @("--update", $g, "all")
 Check-That "Update all replaces it" ((Size-Of "pak05_dir.vpk") -eq $bars)
 
-# a pak that is there under another number
+$savedSite = $env:COMPLOCK_SITE
+$env:COMPLOCK_SITE = "offline:"
+$cache = Join-Path $env:COMPLOCK_HOME "pack-data.json"
+$part = $want.files.'soundcap.vpk'.parts[0]
+$digest = Hash-Of "$addons\pak03_dir.vpk"
+$part | Add-Member -NotePropertyName sha256 -NotePropertyValue ("0" * 64) -Force
+[IO.File]::WriteAllText($cache, ($want | ConvertTo-Json -Depth 30 -Compress))
+$o = Run-App @("--look", $g)
+Check-That "wrong SHA-256 at the installed path needs replacement" ($code -eq 0 -and $o -match '(need|update) pak03_dir.vpk')
 Move-Item "$addons\pak03_dir.vpk" "$addons\pak11_dir.vpk"
+$o = Run-App @("--look", $g)
+Check-That "wrong SHA-256 cannot be reused under another number" ($code -eq 0 -and $o -match '(need|update) pak03_dir.vpk' -and $o -notmatch 'here as pak11_dir.vpk')
+$part.sha256 = $digest
+[IO.File]::WriteAllText($cache, ($want | ConvertTo-Json -Depth 30 -Compress))
+$o = Run-App @("--look", $g)
+Check-That "matching SHA-256 permits local reuse" ($code -eq 0 -and $o -match 'pak03_dir.vpk.*here as pak11_dir.vpk')
+$env:COMPLOCK_SITE = $savedSite
 $o = Run-App @("--install", $g)
 Check-That "the sound cap found under pak11 is moved back, not downloaded" ($o -match 'pak03_dir.vpk.*here as pak11_dir.vpk' -and (Test-Path "$addons\pak03_dir.vpk") -and -not (Test-Path "$addons\pak11_dir.vpk"))
 
@@ -257,7 +252,6 @@ Flip-LastByte "$addons\pak05_dir.vpk"
 $o = Run-App @("--remove", $g)
 Check-That "removal: the pack's paks gone, the other mods, the stock gameinfo.gi and the player's video.txt back" (-not (Test-Path "$addons\pak01_dir.vpk") -and -not (Test-Path "$addons\pak05_dir.vpk") -and (Test-Path "$addons\pak09_dir.vpk") -and ((Get-Content "$cit\gameinfo.gi" -Raw) -eq $stock) -and [IO.File]::ReadAllText("$ud\video.txt") -ceq $video)
 
-# an older or edited copy of one of the pack's mods, put under the pack's name by hand: no record says it is the pack's
 $o = Run-App @("--install", $g, "none")
 Remove-Item "$addons\complock.json", "$addons\mods.txt"
 $b = [IO.File]::ReadAllBytes("$addons\pak01_dir.vpk"); $b[$b.Length - 1] = $b[$b.Length - 1] -bxor 0xFF; [IO.File]::WriteAllBytes("$addons\pak01_dir.vpk", $b)
@@ -268,9 +262,6 @@ $env:COMPLOCK_REPLACE = "1"; $o = Run-App @("--install", $g, "none"); $env:COMPL
 $o = Run-App @("--look", $g, "none")
 Check-That "answered with replace, it is replaced where it is and nothing is moved" ($o -match 'up to date: True' -and @(Get-ChildItem "$addons\pak*_dir.vpk").Count -eq $before)
 
-# ---------- finding the game: Steam on one drive, the game in a library on another, never modded (no addons folder).
-# --find prints the citadel folder the app would use: with no argument what it finds through Steam, with one what it
-# makes of a folder picked by hand. With COMPLOCK_STEAM set it looks nowhere but under that made-up Steam.
 $keep = $env:COMPLOCK_STEAM
 $fs = Join-Path $Work "find\steam"; $fl = Join-Path $Work "find\GamesSSD\SteamLibrary"; $fg = "$fl\steamapps\common\Deadlock"; $fc = "$fg\game\citadel"
 New-Item -ItemType Directory -Force "$fs\steamapps", "$fs\config", $fc, "$fg\game\bin\win64", "$fl\steamapps\common\Other" | Out-Null
@@ -298,7 +289,6 @@ foreach ($pick in @($fg, "$fg\game", $fc, "$fg\game\bin\win64", "$fl\steamapps\c
 $o = Run-App @("--find", "$fl\steamapps\common\Other"); Check-That "another game's folder is not taken, and the app says what is missing" ($o -match 'found: nothing \(there is no game\\citadel\\gameinfo\.gi')
 $env:COMPLOCK_STEAM = $keep
 
-# ---------- security validation on remote pack data
 "security"
 function Write-BadPack([string]$file, [string]$partName, [string]$partUrl, [string]$partSha = "") {
     $part = [ordered]@{ name = $partName; size = 10; csize = 10; crc = 1; url = $partUrl }
@@ -333,6 +323,26 @@ $badSha = Join-Path $Work "bad-sha.json"
 Write-BadPack $badSha "pak01_dir.vpk" "/dl/pack/a.0123456789.z" "not-a-sha256"
 $o = Run-App @("--gameinfo", "`"$badSha`"", "@default", "`"$secOut`"")
 Check-That "invalid sha256 metadata is rejected" ($code -ne 0 -and $o -match 'invalid sha256')
+
+$env:COMPLOCK_SITE = "offline:"
+$env:COMPLOCK_GAME = $game
+Copy-Item $badSha $cache -Force
+Add-Type -AssemblyName System.Windows.Forms
+$app = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+$app.GetType("CompLock.Web").GetMethod("Init").Invoke($null, $null)
+$form = [Activator]::CreateInstance($app.GetType("CompLock.MainForm"), @($null, $null))
+try {
+    $null = $form.Handle
+    $form.ButtonClicked()
+    $until = [DateTime]::UtcNow.AddSeconds(5)
+    $can = $false
+    $color = [Drawing.Color]::Empty
+    do {
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 20
+    } while ($form.Button([ref]$can) -ne "Try again" -and [DateTime]::UtcNow -lt $until)
+    Check-That "invalid pack shows the error and enables retry" ($can -and $form.Button([ref]$can) -eq "Try again" -and $form.Status([ref]$color) -match "invalid sha256")
+} finally { $form.Dispose() }
 
 if ($fails) { "$fails failed"; exit 1 }
 "all passed"

@@ -541,7 +541,21 @@ namespace CompLock
         static string ReadText(string path) { try { return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null; } catch { return null; } }
         static bool HasAddonsPath(string gameinfo) { return gameinfo != null && Regex.IsMatch(gameinfo, "^\\s*Game\\s+\"?citadel/addons", RegexOptions.Multiline); }
 
-        public static Dictionary<string, string> Recognize(Pack pack, string addons, State st)
+        static bool MatchesSha(string path, PakPart part, Dictionary<string, string> hashes)
+        {
+            if (string.IsNullOrEmpty(part.Sha256)) return true;
+            string hex;
+            if (hashes == null || !hashes.TryGetValue(path, out hex))
+            {
+                using (FileStream file = File.OpenRead(path))
+                using (SHA256 sha = SHA256.Create())
+                    hex = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
+                if (hashes != null) hashes[path] = hex;
+            }
+            return string.Equals(hex, part.Sha256, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static Dictionary<string, string> Recognize(Pack pack, string addons, State st, Dictionary<string, string> hashes = null)
         {
             Dictionary<string, string> found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (!Directory.Exists(addons)) return found;
@@ -557,9 +571,14 @@ namespace CompLock
                 if (!PakName.IsMatch(Path.GetFileName(f))) continue;
                 List<KeyValuePair<string, PakPart>> same;
                 if (!bySize.TryGetValue(new FileInfo(f).Length, out same)) continue;
-                uint crc;
-                try { crc = CrcOf(f, st); } catch { continue; }
-                foreach (KeyValuePair<string, PakPart> kv in same) if (kv.Value.Crc == crc) { found[f] = kv.Key; break; }
+                try
+                {
+                    uint crc = CrcOf(f, st);
+                    foreach (KeyValuePair<string, PakPart> kv in same)
+                        if (kv.Value.Crc == crc && MatchesSha(f, kv.Value, hashes)) { found[f] = kv.Key; break; }
+                }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
             }
             return found;
         }
@@ -648,7 +667,8 @@ namespace CompLock
             Managers managers = new Managers(citadel);
             c.InstalledCode = InstalledCode(citadel);
             string mods = ReadText(Path.Combine(c.Addons, "mods.txt"));
-            Dictionary<string, string> known = Recognize(pack, c.Addons, c.St);
+            Dictionary<string, string> hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> known = Recognize(pack, c.Addons, c.St, hashes);
             HashSet<string> owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string n in c.St.Files.Keys) owned.Add(n);
             foreach (string n in Pack.Listed(mods)) owned.Add(n);
@@ -680,7 +700,7 @@ namespace CompLock
                     {
                         FileInfo fi = new FileInfo(path);
                         uint crc = CrcOf(path, c.St);
-                        if (fi.Length == p.Size && crc == p.Crc) continue;
+                        if (fi.Length == p.Size && crc == p.Crc && MatchesSha(path, p, hashes)) continue;
                         JObj e = c.St.Files.Obj(p.Name);
                         bool asWritten = e != null && e.Long("size") == fi.Length && (uint)e.Long("crc") == crc;
                         if (e != null && e.Bool("keep") && asWritten) { c.Kept.Add(p.Name); current = false; continue; }
@@ -703,7 +723,11 @@ namespace CompLock
                     foreach (KeyValuePair<string, string> kv in known)
                     {
                         if (string.Equals(Path.GetFileName(kv.Key), p.Name, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (new FileInfo(kv.Key).Length == p.Size && CrcOf(kv.Key, c.St) == p.Crc) { c.Reuse[p] = kv.Key; break; }
+                        if (new FileInfo(kv.Key).Length == p.Size && CrcOf(kv.Key, c.St) == p.Crc && MatchesSha(kv.Key, p, hashes))
+                        {
+                            c.Reuse[p] = kv.Key;
+                            break;
+                        }
                     }
                 }
                 if (current) c.Current.Add(pf.File);
@@ -774,7 +798,7 @@ namespace CompLock
         static void Fetch(PakPart p, string dest, Action<int> tick)
         {
             if (!Pack.IsSafePartName(p.Name)) throw new Exception("refused unsafe pack part name: " + (p.Name ?? "(empty)"));
-            using (PartStream src = new PartStream(p.Urls, tick))
+            using (PartStream src = new PartStream(p.Urls, p.CSize, tick))
             using (DeflateStream z = new DeflateStream(src, CompressionMode.Decompress))
             using (FileStream f = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
             using (SHA256 sha = SHA256.Create())
@@ -873,6 +897,12 @@ namespace CompLock
                 foreach (PakPart p in todo)
                     if (!c.Reuse.ContainsKey(p))
                         Fetch(p, Path.Combine(tmp, p.Name), delegate (int n) { got += n; progress(got, total); });
+                foreach (PakPart p in todo)
+                {
+                    string source;
+                    if (c.Reuse.TryGetValue(p, out source) && !MatchesSha(source, p, null))
+                        throw new Exception(p.Name + " changed since the last check; check for updates again");
+                }
                 HashSet<int> taken = new HashSet<int>();
                 Dictionary<string, string> renamed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (PakPart p in todo)
@@ -1020,33 +1050,121 @@ namespace CompLock
     {
         readonly List<string> urls;
         readonly Action<int> tick;
-        int next;
+        readonly long size;
+        readonly int timeout;
+        const int Chunk = 12 * 1024;
+        int index, failures;
+        long position, length = -1, end;
+        bool smallRanges;
         HttpWebRequest req;
         HttpWebResponse resp;
         Stream cur;
         public long Total;
 
-        public PartStream(List<string> urls, Action<int> tick) { this.urls = urls; this.tick = tick; }
+        public PartStream(List<string> urls, long size, Action<int> tick, int timeout = 30000)
+        {
+            this.urls = urls;
+            this.size = size;
+            this.tick = tick;
+            this.timeout = timeout;
+        }
+
+        void Open()
+        {
+            req = Web.Request(Web.ResolveSiteUrl(urls[index]), timeout);
+            req.ReadWriteTimeout = timeout;
+            req.AutomaticDecompression = DecompressionMethods.None;
+            req.Headers[HttpRequestHeader.AcceptEncoding] = "identity";
+            bool range = position > 0 || smallRanges;
+            if (range || failures > 0) req.KeepAlive = false;
+            if (smallRanges) req.AddRange(position, position + Chunk - 1);
+            else if (range) req.AddRange(position);
+            resp = (HttpWebResponse)req.GetResponse();
+            if (!string.IsNullOrEmpty(resp.ContentEncoding) && !string.Equals(resp.ContentEncoding, "identity", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Unexpected download encoding. Try again.");
+            if (range)
+            {
+                Match m = Regex.Match(resp.Headers["Content-Range"] ?? "", @"^bytes (\d+)-(\d+)/(\d+)$", RegexOptions.IgnoreCase);
+                long start, last, total;
+                if (resp.StatusCode != HttpStatusCode.PartialContent || !m.Success ||
+                    !long.TryParse(m.Groups[1].Value, out start) || !long.TryParse(m.Groups[2].Value, out last) ||
+                    !long.TryParse(m.Groups[3].Value, out total) || start != position || last < start || last >= total ||
+                    (length >= 0 && total != length) || (smallRanges && last - start >= Chunk) ||
+                    (resp.ContentLength >= 0 && resp.ContentLength != last - start + 1))
+                    throw new InvalidDataException("The server could not resume the download. Try again or use another network.");
+                length = total;
+                end = last + 1;
+            }
+            else
+            {
+                if (resp.StatusCode != HttpStatusCode.OK) throw new InvalidDataException("Unexpected download response.");
+                end = length = resp.ContentLength;
+                if (length < 0 && index == urls.Count - 1) end = length = size - Total;
+            }
+            if (length >= 0 && length - position > size - Total)
+                throw new InvalidDataException("Download exceeds the expected pack size.");
+            cur = resp.GetResponseStream();
+        }
+
+        void CloseResponse()
+        {
+            if (cur != null) cur.Dispose();
+            if (resp != null) resp.Close();
+            cur = null; resp = null; req = null;
+        }
+
+        void Retry(Exception error)
+        {
+            CloseResponse();
+            if (++failures > 3)
+                throw new IOException("Download stalled repeatedly. Check your connection or try another network.", error);
+            if (position > 0 && position <= 32768) smallRanges = true;
+            Log.Write("download interrupted at " + position + " bytes of " + urls[index] + ", retry " + failures + ": " + error.Message);
+            Thread.Sleep(250 * failures);
+        }
 
         public override int Read(byte[] buffer, int offset, int count)
         {
-            while (true)
+            if (count == 0) return 0;
+            while (index < urls.Count)
             {
-                if (cur == null)
+                int r;
+                try
                 {
-                    if (next >= urls.Count) return 0;
-                    req = Web.Request(Web.ResolveSiteUrl(urls[next++]), 30000);
-                    resp = (HttpWebResponse)req.GetResponse();
-                    cur = resp.GetResponseStream();
+                    if (cur == null) Open();
+                    r = cur.Read(buffer, offset, count);
+                    if (r == 0 && position < end) throw new EndOfStreamException("Download ended early.");
                 }
-                int r = cur.Read(buffer, offset, count);
-                if (r > 0) { Total += r; tick(r); return r; }
-                cur.Dispose(); resp.Close(); cur = null; resp = null;
+                catch (WebException e)
+                {
+                    if (e.Response != null) e.Response.Close();
+                    if (e.Status != WebExceptionStatus.Timeout && e.Status != WebExceptionStatus.ConnectionClosed &&
+                        e.Status != WebExceptionStatus.ReceiveFailure && e.Status != WebExceptionStatus.KeepAliveFailure) throw;
+                    Retry(e);
+                    continue;
+                }
+                catch (IOException e) { Retry(e); continue; }
+                if (r > 0)
+                {
+                    if (r > size - Total || (end >= 0 && r > end - position))
+                        throw new InvalidDataException("Download exceeds the expected byte range.");
+                    position += r; Total += r; tick(r);
+                    return r;
+                }
+                CloseResponse();
+                if (position < length) continue;
+                index++;
+                position = 0; length = -1; failures = 0;
             }
+            return 0;
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { if (cur != null && req != null) { try { req.Abort(); } catch { } } if (cur != null) cur.Dispose(); if (resp != null) resp.Close(); }
+            if (disposing)
+            {
+                if (req != null) req.Abort();
+                CloseResponse();
+            }
             base.Dispose(disposing);
         }
         public override bool CanRead { get { return true; } }

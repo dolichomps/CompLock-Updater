@@ -610,7 +610,12 @@ namespace CompLock
                         if (cit != null) c = Installer.Look(p, cit);
                     }
                 }
-                catch (Exception e) { fail = e.Message; Log.Write("load: " + e); }
+                catch (Exception e)
+                {
+                    p = null;
+                    fail = e.Message;
+                    Log.Write("load: " + e);
+                }
                 Post(delegate
                 {
                     if (gen != generation) return;

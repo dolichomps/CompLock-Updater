@@ -1,7 +1,3 @@
-# Builds CompLock.exe with the C# compiler that is part of Windows (.NET Framework 4.x): nothing to install.
-#   powershell -ExecutionPolicy Bypass -File build.ps1 [out.exe]
-# The window shows the day it was built (Build.Date, written here). The exe's file and product version are
-# AppVersion from src/Core.cs (1 -> 1.0.0.0), so a release and its tag always carry the same number.
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"

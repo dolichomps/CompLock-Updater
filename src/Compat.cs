@@ -165,7 +165,7 @@ namespace CompLock
         {
             HashSet<string> t;
             lock (cache) if (cache.TryGetValue(p.Urls[0], out t)) return t;
-            using (PartStream src = new PartStream(p.Urls, delegate { }))
+            using (PartStream src = new PartStream(p.Urls, p.CSize, delegate { }))
             using (DeflateStream z = new DeflateStream(src, CompressionMode.Decompress))
                 t = Tree(z);
             lock (cache) cache[p.Urls[0]] = t;
