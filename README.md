@@ -45,7 +45,7 @@ Install it as `complock`:
 
 ```bash
 mkdir -p ~/.local/bin
-curl -fsSL -o ~/.local/bin/complock https://raw.githubusercontent.com/dolichomps/CompLock-Updater/main/complock.sh
+curl -fsSL -o ~/.local/bin/complock https://raw.githubusercontent.com/jcStani/CompLock-Updater/main/complock.sh
 chmod +x ~/.local/bin/complock
 ```
 
